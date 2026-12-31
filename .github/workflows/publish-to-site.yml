@@ -20,7 +20,8 @@ permissions:
   id-token: write # lets GitHub sign the token that the site checks
 
 concurrency:
-  group: publish-to-site
+  # One group per release, so publishing several close together can't cancel any of them.
+  group: publish-to-site-${{ inputs.tag || github.event.release.tag_name }}
   cancel-in-progress: false
 
 jobs:
