@@ -1,0 +1,61 @@
+name: Publish to site
+
+# Adds a release to the Kankan Tools website when it is published here.
+# Run it by hand with a tag to try again after a failure.
+#
+# The site accepts a short-lived token signed by GitHub for this workflow, so
+# there is no secret to store. It does nothing until the SITE_URL variable is set.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, such as file-parser-v0.2.0
+        required: true
+
+permissions:
+  contents: read
+  id-token: write # lets GitHub sign the token that the site checks
+
+concurrency:
+  group: publish-to-site
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: vars.SITE_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send the release to the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          SITE_URL: ${{ vars.SITE_URL }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json tagName,body,publishedAt,isPrerelease,isDraft > release.json
+          if [[ "$(jq -r .isDraft release.json)" == true ]]; then
+            echo "::error::$TAG is still a draft. Publish it first."
+            exit 1
+          fi
+          jq '{tag: .tagName, notes: .body, publishedAt, prerelease: .isPrerelease}' release.json > payload.json
+
+          token=$(curl -sS --fail -G -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --data-urlencode "audience=$SITE_URL" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)
+          echo "::add-mask::$token"
+
+          status=$(curl -sS --max-time 60 -o response.json -w '%{http_code}' \
+            -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            --data-binary @payload.json "$SITE_URL/api/releases")
+          message=$(jq -r '.message // empty' response.json 2>/dev/null || true)
+          message=${message:-The site gave an unexpected answer.}
+          echo "$message (status $status)" | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -r '.url // empty' response.json 2>/dev/null >> "$GITHUB_STEP_SUMMARY" || true
+          if [[ "$status" != 2* ]]; then
+            echo "::error::$message"
+            exit 1
+          fi
